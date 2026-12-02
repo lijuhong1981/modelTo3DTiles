@@ -8,11 +8,12 @@
 ## 特性
 
 - **多格式输入**:obj(含 mtl/贴图)、fbx(自动读取文件声明的 UpAxis)、gltf/glb(含 Draco 压缩输入与 glTF 1.0 自动升级 2.0)
+- **贴图格式/朝向归一化**:fbx 的 v-up 贴图自动转换为 glTF 约定,避免加载端上下翻转;内嵌 TIFF/BMP/WebP 等 glTF 不支持的贴图自动转 PNG
 - **坐标自动归一化**:向上轴自动转换为 glTF 规范的 Y-up,锚点自动修正至模型包围盒中心,支持经纬度定位与自动贴地
 - **空间切分**:瓦片按空间递归切分聚集,视锥剔除按瓦片生效
 - **纹理图集**:可合并材质的贴图合成 2 的幂图集页并重映射 UV,显著减少 draw call
 - **贴图外置去重**:瓦片间共享贴图文件(按内容哈希),避免重复下载与显存占用
-- **Draco 几何压缩**:瓦片几何体积压缩约 90%,加载端由 Cesium 自动解码
+- **Draco 几何压缩**:瓦片几何体积压缩约 90%,加载端由 Cesium 自动解码;单瓦片超过 100 万三角面时自动跳过压缩,不影响其余瓦片
 - **未使用元素清理**:输出瓦片自动剔除未引用的材质/节点/网格/accessor 等冗余元素(基于 gltf-pipeline,无论是否启用 Draco 均生效)
 - **实例化保留**:glTF 输入中共享几何的实例构件(如族实例)以 `EXT_mesh_gpu_instancing` + `EXT_instance_features` 输出,只存一份几何 + 每实例矩阵表,体积与转换内存大幅下降,逐构件拾取/显隐/BIM属性查询不受影响(需 CesiumJS ≥ 1.107)
 - **BIM 语义属性**:配合 [revitToGltf](https://github.com/lijuhong1981/revitToGltf) 插件导出的 `.metadata` sidecar(`--md`),构件的名称/元素ID/类别/族/类型/楼层/参数集写入 `EXT_structural_metadata` 多列属性表,支持按构件查询与按楼层/类别过滤
@@ -68,6 +69,17 @@ node main.js -i ./model.obj
 
 输入模型向上坐标轴自动识别与转换:obj 默认按 Z-up 处理(可用 `--inputUpAxis` 指定),fbx 读取文件 GlobalSettings 声明的 UpAxis,gltf/glb 按规范固定 Y-up。glTF 1.0 输入自动升级至 2.0 后转换(旧扩展材质同时转为 PBR),无需额外参数。
 
+## 大模型与内存
+
+转换在进程内完成几何合并与瓦片烘焙,内存占用随源模型三角形数增长。直接运行 `node main.js` 时 V8 堆上限约 4GB(启动日志会打印实际值),GB 级 FBX 可能报 `JavaScript heap out of memory`,需要按模型规模提高堆上限:
+
+```bash
+# 1GB 级 FBX 建议至少 12GB 堆(实测约 1.2GB 的 FBX 需 12GB,转换约 3 分钟)
+node --max-old-space-size=12288 main.js -i ./large.fbx -o ./output
+```
+
+exe 版本启动时已预设 24GB 堆,处理超大模型无需额外参数。material 模式合并几何时会统一转非索引,叶层顶点数可能显著大于源模型顶点数(例如 4000 万三角面模型可达 1.2 亿叶层顶点),请预留足够内存与磁盘空间。
+
 ## 命令参数
 
 |参数名称|别名|描述|类型|默认值|是否必须|
@@ -104,6 +116,12 @@ node main.js -i ./model.obj
 | 大体量场景 + 漫游剔除 | `-s spatial` | 生成LOD层级瓦片:远景渲染粗层(根瓦片图元数等于材质切分下限),镜头推进逐分支refine近景细层 |
 
 说明:当前粗层与细层为**同一精度的几何**(仅聚合粒度不同),spatial 模式体积约为 material 的 4 倍,近景 draw call 略高于 material——它的完整收益依赖多精度简化(粗层真减三角形),适合确认需要漫游剔除的大场景再启用;配合 `--ts 2~4` 调细叶子粒度可增强剔除敏感性。
+
+### Draco 压缩与容错
+
+- 单个瓦片三角形数超过 100 万时跳过压缩(Draco 编码器在超大单图元上可能内存耗尽),该瓦片保持未压缩,其余瓦片照常压缩。
+- 某瓦片压缩失败时只用「仅清理」模式回退该瓦片为未压缩;仅当失败确认为 WASM 内存耗尽时才关闭后续瓦片的压缩,数据类错误不会影响其余瓦片。
+- FBX 内嵌的 TIFF/BMP/WebP 等非 glTF 贴图会在转换前自动转为 PNG,避免 gltf-pipeline 读取图片头失败并波及 Draco。
 
 ## 输出结构
 
@@ -192,6 +210,19 @@ npm run build        # esbuild打包 + pkg封装为 node22-win-x64 可执行文�
 ```
 
 产物约 210MB(内嵌 Node 运行时、Cesium 资源与 Draco/图像原生库),首次构建需从网络下载 Node 运行时。
+
+## 更新记录
+
+### 2.2.1
+
+- 修复 FBX 贴图上下翻转:加载阶段统一 UV/`flipY` 到 glTF 约定
+- 修复纹理图集对 OBJ 贴图的 V 轴二次翻转,以及共享几何/复用贴图导致的重映射与错配
+- 修复 glTF 多 scene 输入、无材质 primitive、属性集合不一致合并在内的多处崩溃
+- 修复不同 primitive 复用同一 accessor 时 UV 被重复重映射的问题
+- 修复实例化节点内部 `userData` 泄漏到 glTF `extras`,避免实例矩阵重复存储
+- 修复实例 featureId 超过 65535 时的静默回绕,改为按需使用 `UNSIGNED_INT`
+- 新增非 glTF 贴图格式(TIFF/BMP/WebP 等)自动转 PNG;Draco 失败只回退当前瓦片
+- 修正 `tileset.json` 的 `asset.generator` 字段、GLB BIN 块对齐与图集按材质登记的若干细节
 
 ## License
 

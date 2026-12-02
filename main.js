@@ -8,8 +8,6 @@ const { loadInputMetadata } = require("./lib/inputMetadata");
 const modelTo3DTiles = require("./dist/modelTo3DTiles");
 
 // console.log(__filename, __dirname);
-console.log('NODE_OPTIONS:', process.env.NODE_OPTIONS);
-console.log('execArgv:', process.execArgv);
 // console.log('argv:', process.argv);
 // console.log('execPath:', process.execPath);
 
@@ -190,20 +188,24 @@ if (!defined(outputDirectory)) {
 const inputUpAxis = argv.inputUpAxis;
 let rotation;
 if (defined(argv.rotation)) {
-    const rotationArray = argv.rotation.split(",");
+    const rotationArray = argv.rotation.split(",").map(value => parseFloat(value.trim()));
+    if (rotationArray.length !== 3 || rotationArray.some(value => !Number.isFinite(value)))
+        throw new Error('rotation 格式错误，应为逗号分隔的3个数字（单位：度），例如 "0,30,0"');
     rotation = {
-        x: parseFloat(rotationArray[0]),
-        y: parseFloat(rotationArray[1]),
-        z: parseFloat(rotationArray[2]),
+        x: rotationArray[0],
+        y: rotationArray[1],
+        z: rotationArray[2],
     };
 }
 let lngLatAlt;
 if (defined(argv.lngLatAlt)) {
-    const lngLatAltArray = argv.lngLatAlt.split(",");
+    const lngLatAltArray = argv.lngLatAlt.split(",").map(value => parseFloat(value.trim()));
+    if (lngLatAltArray.length !== 3 || lngLatAltArray.some(value => !Number.isFinite(value)))
+        throw new Error('lngLatAlt 格式错误，应为逗号分隔的3个数字，例如 "116.4074,39.9042,0"');
     lngLatAlt = {
-        longitude: parseFloat(lngLatAltArray[0]),
-        latitude: parseFloat(lngLatAltArray[1]),
-        altitude: parseFloat(lngLatAltArray[2]),
+        longitude: lngLatAltArray[0],
+        latitude: lngLatAltArray[1],
+        altitude: lngLatAltArray[2],
     };
 }
 
