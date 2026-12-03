@@ -16,7 +16,7 @@
 - **Draco 几何压缩**:瓦片几何体积压缩约 90%,加载端由 Cesium 自动解码;单瓦片超过 100 万三角面时自动跳过压缩,不影响其余瓦片
 - **未使用元素清理**:输出瓦片自动剔除未引用的材质/节点/网格/accessor 等冗余元素(基于 gltf-pipeline,无论是否启用 Draco 均生效)
 - **实例化保留**:glTF 输入中共享几何的实例构件(如族实例)以 `EXT_mesh_gpu_instancing` + `EXT_instance_features` 输出,只存一份几何 + 每实例矩阵表,体积与转换内存大幅下降,逐构件拾取/显隐/BIM属性查询不受影响(需 CesiumJS ≥ 1.107)
-- **BIM 语义属性**:配合 [revitToGltf](https://github.com/lijuhong1981/revitToGltf) 插件导出的 `.metadata` sidecar(`--md`),构件的名称/元素ID/类别/族/类型/楼层/参数集写入 `EXT_structural_metadata` 多列属性表,支持按构件查询与按楼层/类别过滤
+- **BIM 语义属性**:配合 [revitTo3DTiles](https://github.com/lijuhong1981/revitTo3DTiles) 插件（revitToGltf 的继任者，旧仓库已废弃）导出的 `.metadata` sidecar(`--md`),构件的名称/元素ID/类别/族/类型/楼层/参数集写入 `EXT_structural_metadata` 多列属性表,支持按构件查询与按楼层/类别过滤
 - **构件级拾取**:输出附带 `EXT_mesh_features` / `EXT_structural_metadata` 扩展,Cesium 中可按构件(如单个座椅)拾取、查询、显隐、着色;同一构件的多个图元归并为单一 featureId
 - **b3dm / glb 双格式**:默认 b3dm(3D Tiles 经典格式),可切换 glb 瓦片(3D Tiles 1.1)
 
@@ -51,7 +51,7 @@ npm 全局安装或 exe 方式下,直接使用 `modelTo3DTiles` 命令:
 # 基本转换(obj/fbx/gltf/glb 均可),默认已启用纹理图集与Draco压缩
 modelTo3DTiles -i ./model.obj
 
-# BIM模型:连同revitToGltf导出的.metadata一起转换,构件属性随瓦片写入属性表
+# BIM模型:连同revitTo3DTiles导出的.metadata一起转换,构件属性随瓦片写入属性表
 modelTo3DTiles -i ./station.glb --md ./station.metadata
 
 # 指定输出目录与经纬度(默认 116.4074,39.9042)
@@ -88,7 +88,7 @@ exe 版本启动时已预设 24GB 堆,处理超大模型无需额外参数。mat
 |--version|-v|显示版本号|Boolean||否|
 |--input|-i|输入模型路径|String||是|
 |--output|-o|模型输出目录,<br>不填则在模型文件目录下自动创建一个3dtiles目录。|String||否|
-|--metadata|--md|输入BIM语义sidecar(.metadata),<br>将构件的BIM属性(名称/元素ID/<br>类别/族/类型/楼层/参数集)写入瓦片内<br>EXT_structural_metadata多列属性表,<br>支持加载端按构件查询与<br>按楼层/类别过滤。<br>.metadata由revitToGltf插件导出,<br>其Elements数组的Key字段与<br>glTF节点extras.uniqueId一一对应。|String||否|
+|--metadata|--md|输入BIM语义sidecar(.metadata),<br>将构件的BIM属性(名称/元素ID/<br>类别/族/类型/楼层/参数集)写入瓦片内<br>EXT_structural_metadata多列属性表,<br>支持加载端按构件查询与<br>按楼层/类别过滤。<br>.metadata由revitTo3DTiles插件导出<br>(旧revitToGltf仓库已废弃),<br>其Elements数组的Key字段与<br>glTF节点extras.uniqueId一一对应。|String||否|
 |--inputUpAxis|--iua|设置输入模型的向上坐标轴,<br>[可选值:X,Y,Z,-X,-Y,-Z]<br>obj默认按Z-up处理并自动转换,<br>fbx默认读取文件GlobalSettings声明的UpAxis,<br>gltf/glb按规范固定为Y-up。|String|见描述|否|
 |--rotation|-r|手动设置模型旋转角度,<br>格式为[x,y,z],单位为度。<br>坐标轴朝向已自动归一化,<br>仅当模型存在轴向以外的偏转<br>(如偏离正北)时才需要设置。|String||否|
 |--lngLatAlt|--lla|设置模型经度、纬度、海拔高度,<br>格式为[longitude,latitude,altitude],<br>高度单位为米。|String|116.4074,<br>39.9042,0|否|
@@ -212,6 +212,12 @@ npm run build        # esbuild打包 + pkg封装为 node22-win-x64 可执行文�
 产物约 210MB(内嵌 Node 运行时、Cesium 资源与 Draco/图像原生库),首次构建需从网络下载 Node 运行时。
 
 ## 更新记录
+
+### 2.2.2
+
+- 修复旋转（`-r`）时实例化组包围盒被放大：此前对聚合 AABB 整体 `applyMatrix4`，长轴方向实例组旋转后会被撑成“盒子的包围盒”（本站实测根节点南北向 49m → 312m）；改为按实例逐个变换局部包围盒再求并集
+- 包围盒偏大只影响剔除/SSE 与加载距离，不影响渲染几何；修正后 `tileset.geometricError` 也随之收敛
+- 兼容「Draco-only」GLB（几何只存在于 `KHR_draco_mesh_compression`，缺少 `primitive.attributes/indices/accessors`，如 revitToGltf 的 Draco 中间产物）：读取失败时自动补全 accessor 定义后重试
 
 ### 2.2.1
 
